@@ -1,315 +1,516 @@
-(function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) {
-    module.exports = api;
-  }
-  if (root) {
-    root.LeavePortal = api;
-    if (root.document) {
-      root.document.addEventListener("DOMContentLoaded", function () {
-        api.initializeApp(root.document);
-      }, { once: true });
-    }
-  }
-}(typeof globalThis !== "undefined" ? globalThis : this, function () {
+(function () {
   "use strict";
-
+ 
   const STORAGE_KEY = "ittechgenie.leaveRequests";
-  const STATUSES = ["Pending", "Approved", "Rejected"];
-
-  function validateLeaveRequest(data) {
-    const requiredFields = [
-      ["employeeName", "Employee name is required."],
-      ["employeeId", "Employee ID is required."],
-      ["department", "Department is required."],
-      ["leaveType", "Leave type is required."],
-      ["startDate", "Start date is required."],
-      ["endDate", "End date is required."],
-      ["reason", "Reason is required."]
+  const TOTAL_LEAVE_BALANCE = 24;
+ 
+  let leaveRequests = [];
+  let isManagerView = false;
+ 
+  const elements = {};
+ 
+  document.addEventListener("DOMContentLoaded", initializeApp);
+ 
+  function initializeApp() {
+    // Get HTML elements
+    const elementIds = [
+      "leave-form",
+      "leave-list",
+      "status-filter",
+      "feedback",
+      "empty-state",
+      "request-panel",
+      "manager-toggle",
+      "mode-indicator",
+      "page-title",
+      "page-intro",
+      "count-total",
+      "count-pending",
+      "count-approved",
+      "count-rejected",
+      "available-leaves",
+      "used-leaves",
+      "leave-balance-panel",
+      "export-leaves",
+      "start-date",
+      "end-date"
     ];
-    for (const [field, message] of requiredFields) {
-      if (typeof data[field] !== "string" || !data[field].trim()) {
-        return { valid: false, message };
-      }
-    }
-    if (!isValidDate(data.startDate) || !isValidDate(data.endDate)) {
-      return { valid: false, message: "Enter valid start and end dates." };
-    }
-    if (data.endDate < data.startDate) {
-      return { valid: false, message: "End date cannot be earlier than start date." };
-    }
-    return { valid: true, message: "" };
-  }
-
-  function isValidDate(value) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-    const date = new Date(value + "T00:00:00Z");
-    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
-  }
-
-  function generateRequestId(existingRequests, now, random) {
-    const currentTime = typeof now === "number" ? now : Date.now();
-    const randomValue = typeof random === "number" ? random : Math.random();
-    const baseId = "ITG-LV-" + currentTime.toString(36).toUpperCase() + "-" + Math.floor(randomValue * 0xFFFFFF).toString(36).toUpperCase().padStart(5, "0");
-    const existingIds = new Set((existingRequests || []).map(function (request) { return request.id; }));
-    if (!existingIds.has(baseId)) return baseId;
-
-    let suffix = 1;
-    while (existingIds.has(baseId + "-" + suffix)) suffix += 1;
-    return baseId + "-" + suffix;
-  }
-
-  function createLeaveRequest(data, existingRequests, now, random) {
-    const validation = validateLeaveRequest(data);
-    if (!validation.valid) {
-      const error = new Error(validation.message);
-      error.name = "ValidationError";
-      throw error;
-    }
-    return {
-      id: generateRequestId(existingRequests, now, random),
-      employeeName: data.employeeName.trim(),
-      employeeId: data.employeeId.trim(),
-      department: data.department.trim(),
-      leaveType: data.leaveType.trim(),
-      startDate: data.startDate,
-      endDate: data.endDate,
-      reason: data.reason.trim(),
-      status: "Pending",
-      submittedAt: new Date(typeof now === "number" ? now : Date.now()).toISOString()
-    };
-  }
-
-  function loadLeaveRequests(storage) {
-    const target = storage || getDefaultStorage();
-    const serialized = target.getItem(STORAGE_KEY);
-    if (!serialized) return [];
-    const requests = JSON.parse(serialized);
-    if (!Array.isArray(requests)) {
-      throw new Error("Saved leave requests are not in the expected format.");
-    }
-    return requests;
-  }
-
-  function saveLeaveRequests(requests, storage) {
-    const target = storage || getDefaultStorage();
-    target.setItem(STORAGE_KEY, JSON.stringify(requests));
-  }
-
-  function updateRequestStatus(requests, requestId, status) {
-    if (!STATUSES.includes(status) || status === "Pending") {
-      throw new Error("Manager actions must set a request to Approved or Rejected.");
-    }
-    let updated = false;
-    const result = requests.map(function (request) {
-      if (request.id !== requestId) return request;
-      if (request.status !== "Pending") return request;
-      updated = true;
-      return Object.assign({}, request, { status: status });
+ 
+    elementIds.forEach(function (id) {
+      elements[id] = document.getElementById(id);
     });
-    if (!updated) {
-      throw new Error("The pending leave request could not be found.");
+ 
+    // Load saved requests
+    leaveRequests = loadLeaveRequests();
+ 
+    // Set minimum leave date to today
+    const today = getTodayDate();
+ 
+    if (elements["start-date"]) {
+      elements["start-date"].min = today;
     }
-    return result;
-  }
-
-  function getDefaultStorage() {
-    if (typeof globalThis === "undefined" || !globalThis.localStorage) {
-      throw new Error("Browser storage is not available.");
+ 
+    if (elements["end-date"]) {
+      elements["end-date"].min = today;
     }
-    return globalThis.localStorage;
+ 
+    // Event listeners
+    elements["leave-form"].addEventListener("submit", handleFormSubmit);
+ 
+    elements["status-filter"].addEventListener("change", renderRequests);
+ 
+    elements["manager-toggle"].addEventListener("click", toggleManagerView);
+ 
+    elements["export-leaves"].addEventListener("click", handleExport);
+ 
+    elements["start-date"].addEventListener("change", function () {
+      elements["end-date"].min = elements["start-date"].value || today;
+ 
+      if (
+        elements["end-date"].value &&
+        elements["end-date"].value < elements["start-date"].value
+      ) {
+        elements["end-date"].value = "";
+      }
+    });
+ 
+    // Show manager switch button
+    elements["manager-toggle"].hidden = false;
+ 
+    renderApp();
   }
-
-  function initializeApp(doc) {
-    if (!doc || doc.__leavePortalInitialized) return;
-    doc.__leavePortalInitialized = true;
-
-    const form = doc.getElementById("leave-form");
-    const requestPanel = doc.getElementById("request-panel");
-    const list = doc.getElementById("leave-list");
-    const filter = doc.getElementById("status-filter");
-    const roleSelect = doc.getElementById("role-select");
-    const feedback = doc.getElementById("feedback");
-    const emptyState = doc.getElementById("empty-state");
-    let requests;
-
+ 
+  // Get today's date in YYYY-MM-DD format
+  function getTodayDate() {
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, "0");
+    const day = String(today.getDate()).padStart(2, "0");
+ 
+    return `${year}-${month}-${day}`;
+  }
+ 
+  // Load requests from localStorage
+  function loadLeaveRequests() {
     try {
-      requests = loadLeaveRequests();
+      const savedRequests = localStorage.getItem(STORAGE_KEY);
+ 
+      if (!savedRequests) {
+        return [];
+      }
+ 
+      const parsedRequests = JSON.parse(savedRequests);
+ 
+      return Array.isArray(parsedRequests) ? parsedRequests : [];
     } catch (error) {
-      requests = [];
-      showFeedback(feedback, "Could not load saved requests: " + error.message, false);
-    }
-
-    function render() {
-      renderCounts(doc, requests);
-      renderRequests(doc, list, emptyState, requests, filter.value, roleSelect.value === "manager");
-    }
-
-    form.addEventListener("submit", function (event) {
-      event.preventDefault();
-      clearFeedback(feedback);
-      const data = Object.fromEntries(new FormData(form).entries());
-      const validation = validateLeaveRequest(data);
-      if (!validation.valid) {
-        showFeedback(feedback, validation.message, false);
-        const invalidField = form.querySelector("[name='" + getFieldForMessage(validation.message) + "']");
-        if (invalidField) invalidField.focus();
-        return;
-      }
-
-      const request = createLeaveRequest(data, requests);
-      const nextRequests = [request].concat(requests);
-      try {
-        saveLeaveRequests(nextRequests);
-      } catch (error) {
-        showFeedback(feedback, "Could not save your request: " + error.message, false);
-        return;
-      }
-      requests = nextRequests;
-      form.reset();
-      showFeedback(feedback, "Request " + request.id + " submitted and is Pending.", true);
-      render();
-    });
-
-    list.addEventListener("click", function (event) {
-      const button = event.target.closest("button[data-request-id][data-status]");
-      if (!button) return;
-      const requestId = button.getAttribute("data-request-id");
-      const status = button.getAttribute("data-status");
-      try {
-        const nextRequests = updateRequestStatus(requests, requestId, status);
-        saveLeaveRequests(nextRequests);
-        requests = nextRequests;
-        showFeedback(feedback, requestId + " marked " + status + ".", true);
-        render();
-      } catch (error) {
-        showFeedback(feedback, error.message, false);
-      }
-    });
-
-    filter.addEventListener("change", render);
-    roleSelect.addEventListener("change", function () {
-      const isManager = roleSelect.value === "manager";
-      requestPanel.hidden = isManager;
-      doc.getElementById("history-heading").textContent = isManager ? "All leave requests" : "Leave history";
-      doc.getElementById("page-title").textContent = isManager ? "Manager dashboard" : "Leave management";
-      doc.getElementById("page-intro").textContent = isManager
-        ? "Review incoming requests and keep your team moving."
-        : "Plan time away and keep track of your requests.";
-      render();
-    });
-
-    render();
-  }
-
-  function renderCounts(doc, requests) {
-    doc.getElementById("count-total").textContent = String(requests.length);
-    for (const status of STATUSES) {
-      const count = requests.filter(function (request) { return request.status === status; }).length;
-      doc.getElementById("count-" + status.toLowerCase()).textContent = String(count);
+      console.error("Unable to load leave requests:", error);
+      return [];
     }
   }
-
-  function renderRequests(doc, list, emptyState, requests, filterStatus, isManager) {
-    list.replaceChildren();
-    const visibleRequests = requests.filter(function (request) {
+ 
+  // Save requests to localStorage
+  function saveLeaveRequests() {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(leaveRequests)
+      );
+    } catch (error) {
+      console.error("Unable to save leave requests:", error);
+      showFeedback("Unable to save your request. Please try again.", "error");
+    }
+  }
+ 
+  // Handle new leave request
+  function handleFormSubmit(event) {
+    event.preventDefault();
+ 
+    const formData = new FormData(elements["leave-form"]);
+ 
+    const request = {
+      id: generateRequestId(),
+      employeeName: formData.get("employeeName").trim(),
+      employeeId: formData.get("employeeId").trim(),
+      department: formData.get("department"),
+      leaveType: formData.get("leaveType"),
+      startDate: formData.get("startDate"),
+      endDate: formData.get("endDate"),
+      reason: formData.get("reason").trim(),
+      status: "Pending",
+      submittedAt: new Date().toISOString()
+    };
+ 
+    const validationMessage = validateRequest(request);
+ 
+    if (validationMessage) {
+      showFeedback(validationMessage, "error");
+      return;
+    }
+ 
+    leaveRequests.unshift(request);
+ 
+    saveLeaveRequests();
+ 
+    elements["leave-form"].reset();
+ 
+    elements["end-date"].min = getTodayDate();
+ 
+    renderApp();
+ 
+    showFeedback("Your leave request was submitted successfully.", "success");
+  }
+ 
+  // Validate leave request
+  function validateRequest(request) {
+    if (
+      !request.employeeName ||
+      !request.employeeId ||
+      !request.department ||
+      !request.leaveType ||
+      !request.startDate ||
+      !request.endDate ||
+      !request.reason
+    ) {
+      return "Please complete all required fields.";
+    }
+ 
+    if (request.startDate < getTodayDate()) {
+      return "Start date cannot be in the past.";
+    }
+ 
+    if (request.endDate < request.startDate) {
+      return "End date cannot be earlier than the start date.";
+    }
+ 
+    return "";
+  }
+ 
+  // Generate unique request ID
+  function generateRequestId() {
+    return "LV-" + Date.now().toString().slice(-8);
+  }
+ 
+  // Switch between employee and manager views
+  function toggleManagerView() {
+    isManagerView = !isManagerView;
+ 
+    renderApp();
+ 
+    showFeedback(
+      isManagerView
+        ? "Manager view enabled."
+        : "Employee view enabled.",
+      "success"
+    );
+  }
+ 
+  // Update the interface according to the selected view
+  function updateView() {
+    elements["mode-indicator"].textContent = isManagerView
+      ? "Manager view"
+      : "Employee view";
+ 
+    elements["manager-toggle"].textContent = isManagerView
+      ? "Switch to employee view"
+      : "Switch to manager view";
+ 
+    elements["page-title"].textContent = isManagerView
+      ? "Leave requests"
+      : "Leave management";
+ 
+    elements["page-intro"].textContent = isManagerView
+      ? "Review employee leave requests and update their status."
+      : "Plan time away and keep track of your requests.";
+ 
+    elements["request-panel"].hidden = isManagerView;
+ 
+    elements["leave-balance-panel"].hidden = isManagerView;
+  }
+ 
+  // Render the complete application
+  function renderApp() {
+    updateView();
+    updateSummary();
+    updateLeaveBalance();
+    renderRequests();
+  }
+ 
+  // Update summary cards
+  function updateSummary() {
+    const total = leaveRequests.length;
+ 
+    const pending = leaveRequests.filter(function (request) {
+      return request.status === "Pending";
+    }).length;
+ 
+    const approved = leaveRequests.filter(function (request) {
+      return request.status === "Approved";
+    }).length;
+ 
+    const rejected = leaveRequests.filter(function (request) {
+      return request.status === "Rejected";
+    }).length;
+ 
+    elements["count-total"].textContent = total;
+    elements["count-pending"].textContent = pending;
+    elements["count-approved"].textContent = approved;
+    elements["count-rejected"].textContent = rejected;
+  }
+ 
+  // Calculate approved leave days
+  function getLeaveDays(request) {
+    const start = new Date(request.startDate + "T00:00:00");
+    const end = new Date(request.endDate + "T00:00:00");
+ 
+    const difference = end.getTime() - start.getTime();
+ 
+    return Math.floor(difference / (1000 * 60 * 60 * 24)) + 1;
+  }
+ 
+  // Update available leave balance
+  function updateLeaveBalance() {
+    const usedLeaves = leaveRequests
+      .filter(function (request) {
+        return request.status === "Approved";
+      })
+      .reduce(function (total, request) {
+        return total + getLeaveDays(request);
+      }, 0);
+ 
+    const availableLeaves = Math.max(
+      0,
+      TOTAL_LEAVE_BALANCE - usedLeaves
+    );
+ 
+    elements["used-leaves"].textContent = usedLeaves;
+    elements["available-leaves"].textContent = availableLeaves;
+  }
+ 
+  // Display leave requests
+  function renderRequests() {
+    const filterStatus = elements["status-filter"].value;
+ 
+    const visibleRequests = leaveRequests.filter(function (request) {
+      return (
+        filterStatus === "All" ||
+        request.status === filterStatus
+      );
+    });
+ 
+    elements["leave-list"].innerHTML = "";
+ 
+    elements["empty-state"].hidden = visibleRequests.length > 0;
+ 
+    visibleRequests.forEach(function (request) {
+      const row = document.createElement("tr");
+ 
+      const statusClass = request.status.toLowerCase();
+ 
+      const actions = isManagerView && request.status === "Pending"
+        ? `
+<td class="action-cell">
+<button
+              type="button"
+              class="action-button"
+              data-request-id="${escapeHTML(request.id)}"
+              data-status="Approved"
+>
+              Approve
+</button>
+<button
+              type="button"
+              class="action-button reject"
+              data-request-id="${escapeHTML(request.id)}"
+              data-status="Rejected"
+>
+              Reject
+</button>
+</td>
+        `
+        : "<td></td>";
+ 
+      row.innerHTML = `
+<td>
+<span class="request-id">${escapeHTML(request.id)}</span>
+<span class="employee-meta">${escapeHTML(request.employeeName)}</span>
+<span class="employee-meta">${escapeHTML(request.employeeId)}</span>
+</td>
+ 
+        <td>
+<span class="leave-name">${escapeHTML(request.leaveType)}</span>
+<span class="employee-meta">${escapeHTML(request.department)}</span>
+</td>
+ 
+        <td>
+          ${formatDate(request.startDate)}
+<span class="date-meta">to ${formatDate(request.endDate)}</span>
+<span class="date-meta">${getLeaveDays(request)} day(s)</span>
+</td>
+ 
+        <td>
+<span class="status-pill status-${statusClass}">
+            ${escapeHTML(request.status)}
+</span>
+</td>
+ 
+        ${actions}
+      `;
+ 
+      elements["leave-list"].appendChild(row);
+    });
+ 
+    // Add manager approval and rejection actions
+    if (isManagerView) {
+      elements["leave-list"].querySelectorAll("[data-request-id]").forEach(
+        function (button) {
+          button.addEventListener("click", handleStatusUpdate);
+        }
+      );
+    }
+  }
+ 
+  // Update request status
+  function handleStatusUpdate(event) {
+    const requestId = event.currentTarget.dataset.requestId;
+    const newStatus = event.currentTarget.dataset.status;
+ 
+    const request = leaveRequests.find(function (item) {
+      return item.id === requestId;
+    });
+ 
+    if (!request || request.status !== "Pending") {
+      return;
+    }
+ 
+    request.status = newStatus;
+ 
+    saveLeaveRequests();
+    renderApp();
+ 
+    showFeedback(
+      `Leave request ${newStatus.toLowerCase()} successfully.`,
+      "success"
+    );
+  }
+ 
+  // Format date
+  function formatDate(dateString) {
+    if (!dateString) return "";
+ 
+    const date = new Date(dateString + "T00:00:00");
+ 
+    return date.toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric"
+    });
+  }
+ 
+  // Prevent HTML injection
+  function escapeHTML(value) {
+    return String(value ?? "").replace(/[&<>"']/g, function (character) {
+      const characters = {
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#039;"
+      };
+ 
+      return characters[character];
+    });
+  }
+ 
+  // Display feedback message
+  function showFeedback(message, type) {
+    elements["feedback"].textContent = message;
+ 
+    elements["feedback"].classList.toggle(
+      "success",
+      type === "success"
+    );
+ 
+    elements["feedback"].hidden = false;
+ 
+    // Hide feedback after 4 seconds
+    window.clearTimeout(showFeedback.timeout);
+ 
+    showFeedback.timeout = window.setTimeout(function () {
+      elements["feedback"].hidden = true;
+    }, 4000);
+  }
+ 
+  // Filter and export visible leave requests
+  function exportVisibleLeaveRequests(requests, filterStatus) {
+    const visible = requests.filter(function (request) {
       return filterStatus === "All" || request.status === filterStatus;
     });
-    for (const request of visibleRequests) {
-      const row = doc.createElement("tr");
-      const idCell = doc.createElement("td");
-      const id = doc.createElement("span");
-      id.className = "request-id";
-      id.textContent = request.id;
-      const employee = doc.createElement("span");
-      employee.className = "employee-meta";
-      employee.textContent = isManager ? request.employeeName + " · " + request.employeeId : request.department;
-      idCell.append(id, employee);
-
-      const leaveCell = doc.createElement("td");
-      const leaveType = doc.createElement("span");
-      leaveType.className = "leave-name";
-      leaveType.textContent = request.leaveType;
-      const department = doc.createElement("span");
-      department.className = "employee-meta";
-      department.textContent = isManager ? request.department : request.reason;
-      leaveCell.append(leaveType, department);
-
-      const dateCell = doc.createElement("td");
-      const dates = doc.createElement("span");
-      dates.textContent = request.startDate;
-      const endDate = doc.createElement("span");
-      endDate.className = "date-meta";
-      endDate.textContent = "to " + request.endDate;
-      dateCell.append(dates, endDate);
-
-      const statusCell = doc.createElement("td");
-      const status = doc.createElement("span");
-      status.className = "status-pill status-" + request.status.toLowerCase();
-      status.textContent = request.status;
-      statusCell.append(status);
-
-      const actionCell = doc.createElement("td");
-      actionCell.className = "action-cell";
-      if (isManager && request.status === "Pending") {
-        actionCell.append(
-          createActionButton(doc, request.id, "Approved", "Approve"),
-          doc.createTextNode(" "),
-          createActionButton(doc, request.id, "Rejected", "Reject", true)
-        );
-      }
-      row.append(idCell, leaveCell, dateCell, statusCell, actionCell);
-      list.append(row);
+ 
+    const headers = [
+      "Request ID",
+      "Employee Name",
+      "Employee ID",
+      "Leave Type",
+      "Start Date",
+      "End Date",
+      "Status"
+    ];
+ 
+    const rows = visible.map(function (request) {
+      return [
+        request.id,
+        request.employeeName,
+        request.employeeId,
+        request.leaveType,
+        request.startDate,
+        request.endDate,
+        request.status
+      ];
+    });
+ 
+    return [headers, ...rows]
+      .map(function (row) {
+        return row.map(function (value) {
+          // Escape commas, quotes and line breaks for CSV
+          return '"' + String(value ?? "").replace(/"/g, '""') + '"';
+        }).join(",");
+      })
+      .join("\r\n");
+  }
+ 
+  // Export filtered requests as CSV
+  function handleExport() {
+    const filterStatus = elements["status-filter"].value;
+ 
+    const csvContent = exportVisibleLeaveRequests(
+      leaveRequests,
+      filterStatus
+    );
+ 
+    if (!csvContent) {
+      showFeedback("No leave history available to export.", "error");
+      return;
     }
-    emptyState.hidden = visibleRequests.length > 0;
-    emptyState.querySelector("strong").textContent = requests.length ? "No matching requests" : "No leave requests yet";
-    emptyState.querySelector("p").textContent = requests.length
-      ? "Try a different status filter."
-      : "Your requests will appear here once submitted.";
+ 
+    const blob = new Blob(
+      ["\uFEFF" + csvContent],
+      { type: "text/csv;charset=utf-8;" }
+    );
+ 
+    const url = URL.createObjectURL(blob);
+ 
+    const downloadLink = document.createElement("a");
+ 
+    downloadLink.href = url;
+    downloadLink.download = "leave-history.csv";
+ 
+    document.body.appendChild(downloadLink);
+    downloadLink.click();
+    document.body.removeChild(downloadLink);
+ 
+    URL.revokeObjectURL(url);
+ 
+    showFeedback("Leave history exported successfully.", "success");
   }
-
-  function createActionButton(doc, requestId, status, label, reject) {
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.className = "action-button" + (reject ? " reject" : "");
-    button.setAttribute("data-request-id", requestId);
-    button.setAttribute("data-status", status);
-    button.textContent = label;
-    return button;
-  }
-
-  function getFieldForMessage(message) {
-    if (message.includes("Employee name")) return "employeeName";
-    if (message.includes("Employee ID")) return "employeeId";
-    if (message.includes("Department")) return "department";
-    if (message.includes("Leave type")) return "leaveType";
-    if (message.includes("Start date")) return "startDate";
-    if (message.includes("End date")) return "endDate";
-    if (message.includes("Reason")) return "reason";
-    return "startDate";
-  }
-
-  function showFeedback(element, message, success) {
-    element.textContent = message;
-    element.classList.toggle("success", success);
-    element.hidden = false;
-  }
-
-  function clearFeedback(element) {
-    element.textContent = "";
-    element.classList.remove("success");
-    element.hidden = true;
-  }
-
-  return {
-    STORAGE_KEY: STORAGE_KEY,
-    STATUSES: STATUSES.slice(),
-    validateLeaveRequest: validateLeaveRequest,
-    generateRequestId: generateRequestId,
-    createLeaveRequest: createLeaveRequest,
-    loadLeaveRequests: loadLeaveRequests,
-    saveLeaveRequests: saveLeaveRequests,
-    updateRequestStatus: updateRequestStatus,
-    initializeApp: initializeApp
-  };
-}));
+ 
+})();
