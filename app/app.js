@@ -441,42 +441,24 @@
   }
  
   // Filter and export visible leave requests
-  function exportVisibleLeaveRequests(requests, filterStatus) {
-    const visible = requests.filter(function (request) {
-      return filterStatus === "All" || request.status === filterStatus;
-    });
+ // Filter and export visible leave requests
+function exportVisibleLeaveRequests(requests, filterStatus) {
+  const visible = requests.filter(function (request) {
+    return filterStatus === "All" || request.status === filterStatus;
+  });
  
-    const headers = [
-      "Request ID",
-      "Employee Name",
-      "Employee ID",
-      "Leave Type",
-      "Start Date",
-      "End Date",
-      "Status"
-    ];
- 
-    const rows = visible.map(function (request) {
-      return [
-        request.id,
-        request.employeeName,
-        request.employeeId,
-        request.leaveType,
-        request.startDate,
-        request.endDate,
-        request.status
-      ];
-    });
- 
-    return [headers, ...rows]
-      .map(function (row) {
-        return row.map(function (value) {
-          // Escape commas, quotes and line breaks for CSV
-          return '"' + String(value ?? "").replace(/"/g, '""') + '"';
-        }).join(",");
-      })
-      .join("\r\n");
-  }
+  return visible.map(function (request) {
+    return [
+      request.id,
+      request.employeeName,
+      request.employeeId,
+      request.leaveType,
+      request.startDate,
+      request.endDate,
+      request.status
+    ].join(",");
+  }).join("\n");
+}
  
   // Export filtered requests as CSV
   function handleExport() {
